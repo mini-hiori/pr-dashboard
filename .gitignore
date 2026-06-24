@@ -1,0 +1,17 @@
+# Runtime config (stores selected Ollama model)
+config.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.Python
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Misc
+.env
+*.log
