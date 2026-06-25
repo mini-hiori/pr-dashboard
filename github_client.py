@@ -10,16 +10,12 @@ query {
     pullRequests(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: DESC}) {
       nodes {
         id
-        number
         title
-        body
         url
         createdAt
         isDraft
         repository {
           nameWithOwner
-          owner { login }
-          name
         }
         labels(first: 10) {
           nodes { name color }
@@ -28,6 +24,7 @@ query {
         deletions
         changedFiles
         comments { totalCount }
+        reviewDecision
       }
     }
   }
@@ -73,9 +70,29 @@ async def get_open_prs(token: str) -> list[dict]:
             created = datetime.fromisoformat(pr["createdAt"].replace("Z", "+00:00"))
             pr["daysOpen"] = (now - created).days
             pr["repoName"] = pr["repository"]["nameWithOwner"]
-            pr["owner"] = pr["repository"]["owner"]["login"]
-            pr["repo"] = pr["repository"]["name"]
         return prs
+
+
+_CLOSE_PR = """
+mutation($prId: ID!) {
+  closePullRequest(input: {pullRequestId: $prId}) {
+    pullRequest { id state }
+  }
+}
+"""
+
+
+async def close_pr(token: str, node_id: str) -> None:
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.post(
+            GITHUB_GRAPHQL,
+            headers=_headers(token),
+            json={"query": _CLOSE_PR, "variables": {"prId": node_id}},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if "errors" in data:
+            raise ValueError(data["errors"][0]["message"])
 
 
 async def toggle_draft(token: str, node_id: str, make_draft: bool) -> bool:

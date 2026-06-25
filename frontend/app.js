@@ -1,37 +1,77 @@
-const API = '';
-let _cfg = { has_token: false, model: '' };
+let _autoRefresh = true;
+let _refreshTimer = null;
+let _showDrafts = true;
+let _allPrs = [];
+const REFRESH_INTERVAL = 60_000;
 
-// ── Bootstrap ────────────────────────────────────────────────────────────────
+// ── Bootstrap ─────────────────────────────────────────────────────────────────
 
 async function init() {
   try {
-    _cfg = await fetchJSON('/api/config');
-    if (!_cfg.has_token) {
-      showSetupBanner();
+    const cfg = await fetchJSON('/api/config');
+    if (!cfg.has_token) {
+      document.getElementById('setup-banner').style.display = 'flex';
       setEmptyState('ターミナルで gh auth login を実行してください。');
       return;
     }
     await loadPRs();
+    // 自動更新をデフォルトONで開始
+    _refreshTimer = setInterval(loadPRs, REFRESH_INTERVAL);
   } catch (e) {
     showError('初期化に失敗しました: ' + e.message);
   }
 }
 
-// ── Data loading ─────────────────────────────────────────────────────────────
+// ── Data loading ──────────────────────────────────────────────────────────────
 
 async function loadPRs() {
-  setEmptyState('読み込み中...');
+  // 初回のみローディング表示。既存データがある場合はバックグラウンドで更新
+  const isInitial = _allPrs.length === 0;
+  if (isInitial) setEmptyState('読み込み中...');
   clearError();
   const btn = document.getElementById('btn-refresh');
   btn.disabled = true;
   try {
     const data = await fetchJSON('/api/prs');
-    renderPRs(data.prs);
+    _allPrs = data.prs;
+    applyFiltersAndRender();
   } catch (e) {
+    // 既存表示がある場合はエラーバナーだけ出して画面を壊さない
     showError('PR取得に失敗しました: ' + e.message);
-    setEmptyState('');
+    if (isInitial) setEmptyState('');
   } finally {
     btn.disabled = false;
+  }
+}
+
+// ── Filters ───────────────────────────────────────────────────────────────────
+
+function applyFiltersAndRender() {
+  const prs = _showDrafts ? _allPrs : _allPrs.filter(p => !p.isDraft);
+  renderPRs(prs);
+}
+
+function toggleDraftVisibility() {
+  _showDrafts = !_showDrafts;
+  const btn = document.getElementById('btn-toggle-draft');
+  btn.textContent = _showDrafts ? 'Draft非表示' : 'Draft表示';
+  applyFiltersAndRender();
+}
+
+// ── Auto-refresh ──────────────────────────────────────────────────────────────
+
+function toggleAutoRefresh() {
+  _autoRefresh = !_autoRefresh;
+  const btn = document.getElementById('btn-auto-refresh');
+  if (_autoRefresh) {
+    btn.textContent = '自動更新: ON';
+    btn.classList.add('active');
+    _refreshTimer = setInterval(loadPRs, REFRESH_INTERVAL);
+  } else {
+    btn.textContent = '自動更新: OFF';
+    btn.classList.remove('active');
+    clearInterval(_refreshTimer);
+    _refreshTimer = null;
   }
 }
 
@@ -40,79 +80,116 @@ async function loadPRs() {
 function renderPRs(prs) {
   const container = document.getElementById('pr-list');
   if (!prs.length) {
-    container.innerHTML = '<div class="empty-state">Open状態のPRはありません</div>';
+    container.innerHTML = '<div class="empty-state">表示するPRがありません</div>';
+    updateToggleAllBtn();
     return;
   }
-  container.innerHTML = prs.map(renderCard).join('');
+
+  const repoOrder = [];
+  const byRepo = {};
+  for (const pr of prs) {
+    if (!byRepo[pr.repoName]) { byRepo[pr.repoName] = []; repoOrder.push(pr.repoName); }
+    byRepo[pr.repoName].push(pr);
+  }
+
+  container.innerHTML = repoOrder.map(repo => {
+    const id = repoSectionId(repo);
+    return `
+    <div class="repo-section" id="${id}">
+      <div class="repo-heading" onclick="toggleRepo('${id}')">
+        <span class="chevron">▼</span>
+        ${esc(repo)}
+        <span class="pr-count">${byRepo[repo].length}</span>
+      </div>
+      <div class="repo-prs">
+        ${byRepo[repo].map(renderCard).join('')}
+      </div>
+    </div>`;
+  }).join('');
+
+  updateToggleAllBtn();
+}
+
+function repoSectionId(repo) {
+  return 'repo-' + repo.replace(/[^a-zA-Z0-9]/g, '-');
+}
+
+function toggleRepo(sectionId) {
+  const section = document.getElementById(sectionId);
+  const collapsed = section.querySelector('.repo-prs').classList.toggle('collapsed');
+  section.querySelector('.chevron').textContent = collapsed ? '▶' : '▼';
+  updateToggleAllBtn();
+}
+
+function toggleAllRepos() {
+  const sections = [...document.querySelectorAll('.repo-section')];
+  const anyExpanded = sections.some(s => !s.querySelector('.repo-prs').classList.contains('collapsed'));
+  sections.forEach(s => {
+    s.querySelector('.repo-prs').classList.toggle('collapsed', anyExpanded);
+    s.querySelector('.chevron').textContent = anyExpanded ? '▶' : '▼';
+  });
+  updateToggleAllBtn();
+}
+
+function updateToggleAllBtn() {
+  const sections = [...document.querySelectorAll('.repo-section')];
+  const btn = document.getElementById('btn-toggle-all');
+  if (!btn) return;
+  const anyExpanded = sections.some(s => !s.querySelector('.repo-prs').classList.contains('collapsed'));
+  btn.textContent = anyExpanded ? 'すべて折りたたむ' : 'すべて展開';
 }
 
 function renderCard(pr) {
+  const a = pr.analysis;
+  const scoreColor = a.importance_score >= 7 ? 'var(--red)'
+    : a.importance_score >= 4 ? 'var(--yellow)'
+    : 'var(--green)';
+
   const labelHtml = (pr.labels.nodes || []).map(l => {
     const fg = labelFg(l.color);
     return `<span class="label" style="background:#${l.color};color:${fg}">${esc(l.name)}</span>`;
   }).join('');
 
-  const analysisHtml = pr.analysis ? renderAnalysis(pr.analysis) : '';
-
-  const draftLabel = pr.isDraft ? 'レビュー準備完了にする' : 'Draftに変更';
+  const draftBtnLabel = pr.isDraft ? '公開に変更' : 'Draft化';
+  const reviewBadge = renderReviewBadge(pr.reviewDecision);
 
   return `
 <div class="pr-card" id="card-${pr.id}">
-  <div class="pr-header">
-    ${pr.isDraft ? '<span class="badge draft">Draft</span>' : ''}
-    <a href="${pr.url}" target="_blank" class="pr-title">${esc(pr.title)}</a>
-  </div>
-  <div class="pr-meta">
-    <span class="repo">${esc(pr.repoName)}</span>
-    <span>${pr.daysOpen}日前に作成</span>
-    <span>+${pr.additions} -${pr.deletions} (${pr.changedFiles}ファイル)</span>
-    <span>${pr.comments.totalCount}コメント</span>
-  </div>
-  <div class="pr-labels">${labelHtml}</div>
-  <div id="analysis-${pr.id}">${analysisHtml}</div>
-  <div class="pr-actions">
-    <button class="btn btn-analyze" id="btn-analyze-${pr.id}" onclick="analyzePR('${pr.id}')">
-      ${pr.analysis ? '再分析' : '分析する'}
-    </button>
-    <button class="btn btn-draft" id="btn-draft-${pr.id}" onclick="toggleDraft('${pr.id}', ${!pr.isDraft})">
-      ${draftLabel}
-    </button>
+  <div class="pr-row">
+    <div class="pr-left">
+      ${pr.isDraft ? '<span class="badge draft">Draft</span>' : ''}
+      <a href="${pr.url}" target="_blank" class="pr-title">${esc(pr.title)}</a>
+    </div>
+    <div class="pr-right">
+      <div class="pr-labels">${labelHtml}</div>
+      <span class="score" style="color:${scoreColor}" title="${esc(a.reason)}">${a.importance_score}</span>
+      <span class="urgency ${a.urgency}">${a.urgency.toUpperCase()}</span>
+      ${reviewBadge}
+      <button class="btn btn-draft" id="btn-draft-${pr.id}" onclick="toggleDraft('${pr.id}', ${!pr.isDraft})">
+        ${draftBtnLabel}
+      </button>
+      <button class="btn btn-close" onclick="closePR('${pr.id}')">
+        Close
+      </button>
+    </div>
   </div>
 </div>`;
 }
 
-function renderAnalysis(a) {
-  const scoreColor = a.importance_score >= 8 ? 'var(--red)'
-    : a.importance_score >= 5 ? 'var(--yellow)'
-    : 'var(--green)';
-  return `
-<div class="analysis">
-  <span class="score" style="color:${scoreColor}">${a.importance_score}<small>/10</small></span>
-  <span class="urgency ${a.urgency}">${a.urgency.toUpperCase()}</span>
-  <p class="analysis-summary">${esc(a.summary)}</p>
-  <p class="analysis-reason">${esc(a.reason)}</p>
-</div>`;
-}
-
-// ── Actions ──────────────────────────────────────────────────────────────────
-
-async function analyzePR(nodeId) {
-  const btn = document.getElementById(`btn-analyze-${nodeId}`);
-  const area = document.getElementById(`analysis-${nodeId}`);
-  btn.disabled = true;
-  btn.textContent = '分析中...';
-  clearError();
-  try {
-    const result = await postJSON(`/api/prs/${nodeId}/analyze`);
-    area.innerHTML = renderAnalysis(result);
-    btn.textContent = '再分析';
-  } catch (e) {
-    showError('分析に失敗しました: ' + e.message);
-    btn.textContent = '分析する';
-  } finally {
-    btn.disabled = false;
+function renderReviewBadge(decision) {
+  switch (decision) {
+    case 'APPROVED':
+      return '<span class="review-badge approved">✓ Approved</span>';
+    case 'CHANGES_REQUESTED':
+      return '<span class="review-badge changes">変更要求</span>';
+    case 'REVIEW_REQUIRED':
+      return '<span class="review-badge pending">レビュー待ち</span>';
+    default:
+      return '';
   }
 }
+
+// ── Actions ───────────────────────────────────────────────────────────────────
 
 async function toggleDraft(nodeId, makeDraft) {
   const btn = document.getElementById(`btn-draft-${nodeId}`);
@@ -120,18 +197,19 @@ async function toggleDraft(nodeId, makeDraft) {
   clearError();
   try {
     const result = await postJSON(`/api/prs/${nodeId}/draft`, { is_draft: makeDraft });
-    // Update button and badge in card
+    // ローカル状態も更新
+    const pr = _allPrs.find(p => p.id === nodeId);
+    if (pr) pr.isDraft = result.is_draft;
+
     const card = document.getElementById(`card-${nodeId}`);
     const badgeEl = card.querySelector('.badge.draft');
     if (result.is_draft) {
-      if (!badgeEl) {
-        card.querySelector('.pr-header').insertAdjacentHTML('afterbegin', '<span class="badge draft">Draft</span>');
-      }
-      btn.textContent = 'レビュー準備完了にする';
+      if (!badgeEl) card.querySelector('.pr-left').insertAdjacentHTML('afterbegin', '<span class="badge draft">Draft</span>');
+      btn.textContent = '公開に変更';
       btn.onclick = () => toggleDraft(nodeId, false);
     } else {
       badgeEl?.remove();
-      btn.textContent = 'Draftに変更';
+      btn.textContent = 'Draft化';
       btn.onclick = () => toggleDraft(nodeId, true);
     }
   } catch (e) {
@@ -141,49 +219,37 @@ async function toggleDraft(nodeId, makeDraft) {
   }
 }
 
-// ── Settings Modal ────────────────────────────────────────────────────────────
-
-async function openSettings() {
-  document.getElementById('modal-overlay').style.display = 'flex';
-  document.getElementById('input-token').value = '';
-
-  // Load available models
-  const sel = document.getElementById('select-model');
-  sel.innerHTML = '<option>読み込み中...</option>';
-  try {
-    const data = await fetchJSON('/api/models');
-    sel.innerHTML = data.models
-      .map(m => `<option value="${esc(m)}" ${m === _cfg.model ? 'selected' : ''}>${esc(m)}</option>`)
-      .join('');
-  } catch {
-    sel.innerHTML = `<option value="${esc(_cfg.model)}">${esc(_cfg.model)}</option>`;
-  }
-}
-
-function closeSettings() {
-  document.getElementById('modal-overlay').style.display = 'none';
-}
-
-async function saveSettings() {
-  const model = document.getElementById('select-model').value;
+async function closePR(nodeId) {
+  const pr = _allPrs.find(p => p.id === nodeId);
+  const title = pr ? pr.title : '';
+  if (!confirm(`「${title}」をクローズしますか？`)) return;
   clearError();
-
+  const card = document.getElementById(`card-${nodeId}`);
+  card.style.opacity = '0.5';
+  card.style.pointerEvents = 'none';
   try {
-    await putJSON('/api/config/model', { model });
-    _cfg.model = model;
-    closeSettings();
+    await postJSON(`/api/prs/${nodeId}/close`);
+    _allPrs = _allPrs.filter(p => p.id !== nodeId);
+    card.remove();
+    // リポジトリ内が空になったらセクションごと削除
+    document.querySelectorAll('.repo-section').forEach(section => {
+      if (!section.querySelector('.pr-card')) section.remove();
+    });
+    if (!document.querySelector('.pr-card')) {
+      setEmptyState('表示するPRがありません');
+    }
   } catch (e) {
-    showError('設定の保存に失敗しました: ' + e.message);
+    showError('クローズに失敗しました: ' + e.message);
+    card.style.opacity = '';
+    card.style.pointerEvents = '';
   }
 }
 
 // ── UI helpers ────────────────────────────────────────────────────────────────
 
-function showSetupBanner() { document.getElementById('setup-banner').style.display = 'flex'; }
-function hideSetupBanner() { document.getElementById('setup-banner').style.display = 'none'; }
 function setEmptyState(msg) {
-  const list = document.getElementById('pr-list');
-  list.innerHTML = msg ? `<div class="empty-state">${esc(msg)}</div>` : '';
+  document.getElementById('pr-list').innerHTML =
+    msg ? `<div class="empty-state">${esc(msg)}</div>` : '';
 }
 function showError(msg) {
   const el = document.getElementById('error-banner');
@@ -196,36 +262,16 @@ function clearError() { document.getElementById('error-banner').style.display = 
 
 async function fetchJSON(url) {
   const res = await fetch(url);
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.detail || res.statusText);
-  }
+  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || res.statusText); }
   return res.json();
 }
-
 async function postJSON(url, body = null) {
   const res = await fetch(url, {
     method: 'POST',
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.detail || res.statusText);
-  }
-  return res.json();
-}
-
-async function putJSON(url, body) {
-  const res = await fetch(url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.detail || res.statusText);
-  }
+  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || res.statusText); }
   return res.json();
 }
 
@@ -233,18 +279,11 @@ async function putJSON(url, body) {
 
 function esc(str) {
   return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
-
-// Choose black or white text based on label background color
 function labelFg(hex) {
-  const r = parseInt(hex.slice(0, 2), 16);
-  const g = parseInt(hex.slice(2, 4), 16);
-  const b = parseInt(hex.slice(4, 6), 16);
-  return (r * 0.299 + g * 0.587 + b * 0.114) > 140 ? '#000' : '#fff';
+  const r = parseInt(hex.slice(0,2),16), g = parseInt(hex.slice(2,4),16), b = parseInt(hex.slice(4,6),16);
+  return (r*0.299 + g*0.587 + b*0.114) > 140 ? '#000' : '#fff';
 }
 
 // ── Start ─────────────────────────────────────────────────────────────────────
