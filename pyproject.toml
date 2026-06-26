@@ -1,0 +1,10 @@
+[project]
+name = "pr-dashboard"
+version = "0.1.0"
+description = "自分がAuthorのOpen PRを一覧・管理するローカルWebアプリ"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "httpx",
+]
