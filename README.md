@@ -32,22 +32,28 @@ GitHub公式の `/pulls` ページと比較した主な差別化点：
 
 **必要なもの**
 
-- Python 3.11+
+- [uv](https://docs.astral.sh/uv/)（Python 環境・依存パッケージの管理に使用）
 - [gh CLI](https://cli.github.com/)（`gh auth login` 済みであること）
+
+> Python 本体や `pip` を事前に用意する必要はありません。Python 3.11+（`.python-version` で指定）が無ければ uv が自動で取得します。
 
 ```bash
 git clone https://github.com/mini-hiori/pr-dashboard.git
 cd pr-dashboard
-pip install -r requirements.txt
+uv sync
 ```
+
+`uv sync` がプロジェクト専用の仮想環境（`.venv/`）を作成し、`pyproject.toml` / `uv.lock` の依存をその中だけにインストールします。システムや他プロジェクトの Python 環境には影響しません。
 
 **起動**
 
 ```bash
-uvicorn main:app --reload
+uv run uvicorn main:app --reload
 ```
 
 ブラウザで `http://localhost:8000` を開く。
+
+> `uv run` は実行のたびに `.venv` の状態を `pyproject.toml` / `uv.lock` と同期してから起動するため、`uv sync` を省略してこのコマンドだけでも起動できます。
 
 ## 使い方
 
